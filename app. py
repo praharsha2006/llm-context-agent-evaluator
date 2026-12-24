@@ -1,0 +1,91 @@
+import json
+import time
+from openai import OpenAI
+
+# Initialize client (works with OpenAI, Groq, OpenRouter, or local Ollama)
+client = OpenAI(api_key="YOUR_API_KEY")
+
+# 1. Tool Definition (Tool Integration)
+def calculate_budget(income: float, expenses: float) -> str:
+    savings = income - expenses
+    rate = (savings / income) * 100 if income > 0 else 0
+    return json.dumps({"monthly_savings": savings, "savings_rate_percent": round(rate, 2)})
+
+tools = [{
+    "type": "function",
+    "function": {
+        "name": "calculate_budget",
+        "description": "Calculates monthly savings and savings rate percentage.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "income": {"type": "number"},
+                "expenses": {"type": "number"}
+            },
+            "required": ["income", "expenses"]
+        }
+    }
+}]
+
+# 2. Context Engineering & Structured Prompting
+SYSTEM_PROMPT = """
+You are a precise financial assistant.
+Rules:
+- Always call `calculate_budget` when given income and expense numbers.
+- Keep your final answer under 3 concise bullet points.
+- Base answers strictly on tool outputs without guessing numbers.
+"""
+
+def run_agent(user_query: str) -> dict:
+    start = time.time()
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_query}
+    ]
+    
+    response = client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=messages,
+        tools=tools,
+        temperature=0.1
+    )
+    
+    msg = response.choices[0].message
+    tool_used = False
+
+    if msg.tool_calls:
+        tool_used = True
+        messages.append(msg)
+        for call in msg.tool_calls:
+            args = json.loads(call.function.arguments)
+            result = calculate_budget(**args)
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": result
+            })
+        final_res = client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=messages,
+            temperature=0.1
+        )
+        answer = final_res.choices[0].message.content
+    else:
+        answer = msg.content
+
+    return {
+        "answer": answer,
+        "tool_triggered": tool_used,
+        "latency_sec": round(time.time() - start, 2)
+    }
+
+# 3. Automated Evaluation Check
+def evaluate():
+    test_query = "I earn 85000 and spend 52000 per month. How am I doing?"
+    output = run_agent(test_query)
+    passed = output["tool_triggered"] and "33000" in output["answer"]
+    print("Output:", output["answer"])
+    print(f"Eval Passed: {passed} | Latency: {output['latency_sec']}s")
+
+if __name__ == "__main__":
+    evaluate()
